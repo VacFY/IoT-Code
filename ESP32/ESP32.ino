@@ -2,7 +2,7 @@
 // VacTy — Monitor de temperatura de vacunas (ESP32 WROVER + DHT22)
 //
 // Mide cada 2 s y publica por MQTT el mismo JSON de siempre:
-//   {"contenedor":"001","temperatura":5.20,"humedad":40.00}
+//   {"contenedor":"PER-123","temperatura":5.20,"humedad":40.00}
 // Si el DHT22 falla, envía null (JSON válido) y el backend abre la
 // alerta INVALID_READING. Las alertas las decide el backend.
 //
@@ -70,7 +70,15 @@ MrY=
 #define DHT_PIN 4
 #define DHT_TYPE DHT22
 
-char CONTENEDOR[6];            // código del contenedor (debe coincidir en el backend)
+// ID del contenedor (termo), con formato "PER-123": letras, guion y 3 números.
+// NO cambia entre reinicios: los números salen de la MAC de fábrica del chip, que es única
+// y no se borra ni al volver a cargar el firmware. Ese ID es el que se registra en el backend
+// (POST /api/v1/containers) y el que la enfermera usa para vincular el termo.
+// Para fijar uno a mano (p. ej. si dos equipos coinciden), descomenta CONTENEDOR_FIJO.
+#define CONTENEDOR_PREFIJO "PER"
+// #define CONTENEDOR_FIJO "PER-123"
+
+char CONTENEDOR[33];           // código del contenedor (debe coincidir en el backend)
 const char* MQTT_TOPIC = "iot/telemetry";
 
 const unsigned long READ_INTERVAL_MS      = 2000;   // el DHT22 no debe leerse más rápido
@@ -244,12 +252,20 @@ void readAndPublish() {
   }
 }
 
-void generarIdContenedor() {
-  const char charset[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-  for (int i = 0; i < 5; i++) {
-    CONTENEDOR[i] = charset[esp_random() % (sizeof(charset) - 1)];
+// ID estable del contenedor: no usa números al azar, así que es el mismo en cada arranque.
+void calcularIdContenedor() {
+#ifdef CONTENEDOR_FIJO
+  strncpy(CONTENEDOR, CONTENEDOR_FIJO, sizeof(CONTENEDOR) - 1);
+  CONTENEDOR[sizeof(CONTENEDOR) - 1] = '\0';
+#else
+  uint64_t mac = ESP.getEfuseMac();   // MAC de fábrica: única por chip y nunca cambia
+  uint32_t hash = 2166136261u;         // FNV-1a sobre los 6 bytes, para repartir los números
+  for (int i = 0; i < 6; i++) {
+    hash ^= (uint8_t)(mac >> (8 * i));
+    hash *= 16777619u;
   }
-  CONTENEDOR[5] = '\0';
+  snprintf(CONTENEDOR, sizeof(CONTENEDOR), "%s-%03u", CONTENEDOR_PREFIJO, (unsigned)(hash % 1000));
+#endif
 }
 
 // ---------------- Setup / Loop ----------------
@@ -266,7 +282,7 @@ void setup() {
   dht.begin();
 
   WiFi.mode(WIFI_STA);
-  generarIdContenedor();
+  calcularIdContenedor();
   Serial.print("ID contenedor: ");
   Serial.println(CONTENEDOR);
   WiFi.setAutoReconnect(true);
