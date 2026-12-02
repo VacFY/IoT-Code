@@ -17,14 +17,19 @@
 #include <WiFiClientSecure.h>
 #include <PubSubClient.h>
 #include <DHT.h>
+#include "lwip/dns.h"
 
 // Copia este archivo como "secrets.h" en la misma carpeta y completa los datos.
 // secrets.h está en .gitignore: NUNCA lo subas a GitHub.
 #pragma once
 
 // ---- WiFi ----
-#define WIFI_SSID     "Iphone de Mayck"
-#define WIFI_PASSWORD "12345678"
+#define WIFI1_SSID     "Iphone de Mayck"
+#define WIFI1_PASSWORD "12345678"
+#define WIFI2_SSID     "Carlos"
+#define WIFI2_PASSWORD "12345678"
+#define WIFI3_SSID     "Sergio"
+#define WIFI3_PASSWORD "12345678"
 
 // ---- Broker MQTT ----
 // Local (Mosquitto en tu laptop): IP de la laptop, puerto 1883, sin TLS.
@@ -65,7 +70,7 @@ MrY=
 #define DHT_PIN 4
 #define DHT_TYPE DHT22
 
-const char* CONTENEDOR = "001";            // código del contenedor (debe coincidir en el backend)
+char CONTENEDOR[6];            // código del contenedor (debe coincidir en el backend)
 const char* MQTT_TOPIC = "iot/telemetry";
 
 const unsigned long READ_INTERVAL_MS      = 2000;   // el DHT22 no debe leerse más rápido
@@ -89,30 +94,58 @@ unsigned long lastWifiAttemptAt = 0;
 unsigned long lastMqttAttemptAt = 0;
 bool wifiWasConnected = false;
 
+struct RedWifi { const char* ssid; const char* pass; };
+const RedWifi REDES[] = {
+  {WIFI1_SSID, WIFI1_PASSWORD},
+  {WIFI2_SSID, WIFI2_PASSWORD},
+  {WIFI3_SSID, WIFI3_PASSWORD},
+};
+const int NUM_REDES = sizeof(REDES) / sizeof(REDES[0]);
+int redActual = -1;   // -1 = todavía no se intentó ninguna
+
 // ---------------- WiFi (sin bloquear) ----------------
 void maintainWiFi() {
   if (WiFi.status() == WL_CONNECTED) {
     if (!wifiWasConnected) {
       wifiWasConnected = true;
-      Serial.print("WiFi conectado. IP: ");
+      Serial.print("WiFi conectado a ");
+      Serial.print(WiFi.SSID());
+      Serial.print(". IP: ");
       Serial.println(WiFi.localIP());
+
+      // Forzar DNS públicos (el DNS de algunas redes devuelve una IP incorrecta del broker)
+      ip_addr_t dns1, dns2;
+      IP_ADDR4(&dns1, 8, 8, 8, 8);
+      IP_ADDR4(&dns2, 1, 1, 1, 1);
+      dns_setserver(0, &dns1);
+      dns_setserver(1, &dns2);
     }
     return;
   }
 
+  unsigned long now = millis();
+
   if (wifiWasConnected) {
     wifiWasConnected = false;
+    lastWifiAttemptAt = now;   // da 10 s a la reconexión automática con la misma red
     Serial.println("WiFi desconectado. Sigo midiendo sin conexión.");
+    return;
   }
 
-  unsigned long now = millis();
   if (lastWifiAttemptAt != 0 && now - lastWifiAttemptAt < WIFI_RETRY_MS) return;
   lastWifiAttemptAt = now;
 
-  Serial.print("Intentando WiFi: ");
-  Serial.println(WIFI_SSID);
+  redActual = (redActual + 1) % NUM_REDES;   // 0 → 1 → 2 → 0 ...
+
+  Serial.print("Intentando WiFi ");
+  Serial.print(redActual + 1);
+  Serial.print("/");
+  Serial.print(NUM_REDES);
+  Serial.print(": ");
+  Serial.println(REDES[redActual].ssid);
+
   WiFi.disconnect();
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  WiFi.begin(REDES[redActual].ssid, REDES[redActual].pass);
 }
 
 // ---------------- MQTT (sin bloquear) ----------------
@@ -147,6 +180,24 @@ void maintainMqtt() {
     Serial.print("ERROR (estado ");
     Serial.print(mqttClient.state());
     Serial.println("). Reintento en 10 s.");
+
+    //-----------------------------------------------------------------------------------
+
+#if MQTT_USE_TLS
+    char tlsErr[128] = {0};
+    int tlsCode = netClient.lastError(tlsErr, sizeof(tlsErr));
+    Serial.printf("TLS lastError %d: %s\n", tlsCode, tlsErr);
+#endif
+
+    IPAddress brokerIp;
+    if (WiFi.hostByName(MQTT_HOST, brokerIp)) {
+      Serial.printf("DNS OK: %s\n", brokerIp.toString().c_str());
+    } else {
+      Serial.println("DNS FALLA: no se pudo resolver el broker");
+    }
+
+    //-----------------------------------------------------------------------------------
+
   }
 }
 
@@ -193,19 +244,31 @@ void readAndPublish() {
   }
 }
 
+void generarIdContenedor() {
+  const char charset[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+  for (int i = 0; i < 5; i++) {
+    CONTENEDOR[i] = charset[esp_random() % (sizeof(charset) - 1)];
+  }
+  CONTENEDOR[5] = '\0';
+}
+
 // ---------------- Setup / Loop ----------------
 void setup() {
   Serial.begin(SERIAL_BAUD);
   delay(200);
 
   Serial.println();
-  Serial.println("================================");
-  Serial.println("   VacTy - Contenedor de vacunas");
-  Serial.println("================================");
+  Serial.println("=========================================================");
+  Serial.println("   Desarrollo Agile de Productos de Software - Grupo 1   ");
+  Serial.println("       VacTy Intelligence - Contenedor de vacunas        ");
+  Serial.println("=========================================================");
 
   dht.begin();
 
   WiFi.mode(WIFI_STA);
+  generarIdContenedor();
+  Serial.print("ID contenedor: ");
+  Serial.println(CONTENEDOR);
   WiFi.setAutoReconnect(true);
 
   // clientId único: dos equipos con el mismo id se desconectan entre sí
